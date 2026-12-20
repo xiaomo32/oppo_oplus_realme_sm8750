@@ -1,37 +1,43 @@
+import re
+import sys
 from pathlib import Path
-import re, sys
 
-p = Path("common/arch/arm64/kernel/cpuinfo.c")
-if not p.exists():
-    print("未找到 cpuinfo.c")
-    sys.exit(1)
+TARGET = Path("common/arch/arm64/kernel/cpuinfo.c")
+MARKER = "kirin9020_c_show_spoof"
 
-s = p.read_text()
-if "kirin_is_target_process" in s:
-    print("已有麒麟补丁，跳过")
-    sys.exit(0)
+HEADERS = [
+    "#include <linux/sched.h>",
+    "#include <linux/string.h>",
+    "#include <linux/seq_file.h>",
+]
 
-extra_inc = "#include <linux/sched.h>\n#include <linux/string.h>\n#include <linux/seq_file.h>\n"
-if "#include <linux/sched.h>" not in s:
-    s = extra_inc + s
-
-funcs = r'''
-static bool kirin_is_target_process(void)
+HELPER_CODE = r'''
+static bool kirin9020_match_comm(const char *comm)
 {
-    struct task_struct *leader = current->group_leader;
-
-    if (leader && (strcmp(leader->comm, "MainThread-UE4") == 0 ||
-                   strcmp(leader->comm, "com.garena.game") == 0))
+    if (!comm || !comm[0])
+        return false;
+    if (strcmp(comm, "MainThread-UE4") == 0)
         return true;
-
-    if (current && (strcmp(current->comm, "MainThread-UE4") == 0 ||
-                    strcmp(current->comm, "com.garena.game") == 0))
+    if (strncmp(comm, "com.garena.game", 15) == 0)
         return true;
-
+    if (strncmp(comm, "RenderThread", 12) == 0)
+        return true;
     return false;
 }
 
-static int kirin_show_spoof(struct seq_file *m)
+static bool kirin9020_is_target(void)
+{
+    struct task_struct *t = current;
+    struct task_struct *leader = (t && t->group_leader) ? t->group_leader : NULL;
+
+    if (leader && kirin9020_match_comm(leader->comm))
+        return true;
+    if (t && kirin9020_match_comm(t->comm))
+        return true;
+    return false;
+}
+
+static int kirin9020_c_show_spoof(struct seq_file *m)
 {
     int cpu;
     unsigned int part;
@@ -62,18 +68,63 @@ static int kirin_show_spoof(struct seq_file *m)
 }
 '''
 
-idx = s.find("static int c_show(")
-if idx == -1:
-    print("未找到 c_show")
-    sys.exit(1)
 
-s = s[:idx] + funcs + "\n" + s[idx:]
-m = re.search(r'static\s+int\s+c_show\s*\([^)]*\)\s*\{', s)
-if not m:
-    print("未匹配到 c_show 函数体")
-    sys.exit(1)
+def inject_headers(src: str) -> str:
+    missing = [h for h in HEADERS if h not in src]
+    if not missing:
+        return src
+    matches = list(re.finditer(r"^#include\s+<[^>]+>\s*$", src, flags=re.M))
+    if matches:
+        idx = matches[-1].end()
+        return src[:idx] + "\n" + "\n".join(missing) + src[idx:]
+    return "\n".join(missing) + "\n" + src
 
-inject = "\n\tif (kirin_is_target_process()) {\n\t\tkirin_show_spoof(m);\n\t\treturn 0;\n\t}\n"
-s = s[:m.end()] + inject + s[m.end():]
-p.write_text(s)
-print("Patched cpuinfo.c for Kirin 9020 OK")
+
+def main() -> int:
+    if not TARGET.exists():
+        print(f"[ERR] 未找到 {TARGET}")
+        return 1
+
+    src = TARGET.read_text(encoding="utf-8")
+    if MARKER in src:
+        print("[SKIP] 已包含麒麟9020补丁，跳过")
+        return 0
+
+    src = inject_headers(src)
+
+    match = re.search(
+        r"^(static\s+int\s+c_show\s*\(\s*struct\s+seq_file\s*\*\s*m\s*,\s*void\s*\*\s*v\s*\)\s*\{)",
+        src,
+        flags=re.M,
+    )
+    if not match:
+        print("[ERR] 未匹配到 c_show(struct seq_file *m, void *v)")
+        return 1
+
+    hook = (
+        "\n\tif (kirin9020_is_target())\n"
+        "\t\treturn kirin9020_c_show_spoof(m);\n"
+    )
+
+    new_src = (
+        src[: match.start()]
+        + HELPER_CODE.lstrip("\n")
+        + "\n"
+        + match.group(1)
+        + hook
+        + src[match.end() :]
+    )
+
+    TARGET.write_text(new_src, encoding="utf-8")
+
+    verify = TARGET.read_text(encoding="utf-8")
+    if MARKER not in verify:
+        print("[ERR] 写入后校验失败")
+        return 1
+
+    print("[OK] cpuinfo.c 麒麟9020补丁注入完成")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
