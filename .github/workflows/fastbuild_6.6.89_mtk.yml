@@ -558,9 +558,11 @@ jobs:
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
       - name: 注入麒麟9020 CPU伪装补丁
         run: |
+          SCRIPT_PATH=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -name "patch_cpuinfo.py" | head -n 1)
+          echo "找到脚本: $SCRIPT_PATH"
+          test -n "$SCRIPT_PATH"
           cd kernel_workspace
-          python3 "${{ github.workspace }}/patch_cpuinfo.py"
-   
+          python3 "$SCRIPT_PATH"
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
