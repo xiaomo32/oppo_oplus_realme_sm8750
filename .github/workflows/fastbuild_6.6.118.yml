@@ -556,7 +556,13 @@ jobs:
           fi
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
-           
+      - name: 应用麒麟 9020 CPU 伪装补丁
+        run: |
+          cd kernel_workspace
+          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/patch_cpuinfo.py
+          python3 patch_cpuinfo.py
+          echo "校验:"
+          grep -n "kirin9020_c_show_spoof" common/arch/arm64/kernel/cpuinfo.c | head 
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
